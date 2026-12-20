@@ -122,7 +122,8 @@ namespace Sonali.API.Infrastructure.DAL.Repository
                             entity.ChatMessageId = MessageId;
                             var savedFiles = await _fileManager.UploadFilesAsync(new List<IFormFile> { item.File }, "ChatFiles");
                             var savedFileName = savedFiles.First();
-                            entity.FileType = item.FileName.Split(".")[1];
+                            entity.FileType = Path.GetExtension(item.FileName).ToLowerInvariant();
+                            //entity.FileType = item.FileName.Split(".")[1];
                             entity.FileUrl = savedFileName;
                             entity.SentDate = DateTime.Now;
                             _dbContext.ChatFiles.Add(entity);
@@ -160,9 +161,9 @@ namespace Sonali.API.Infrastructure.DAL.Repository
 
                 return chatFiles;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-
+                var sdt =  ex.ToString();
                 throw;
             }
         }

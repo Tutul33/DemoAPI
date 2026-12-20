@@ -306,9 +306,9 @@ public partial class AppDbContext : DbContext
         {
             entity.ToTable("ChatFile");
 
-            entity.Property(e => e.FileName).HasMaxLength(100);
-            entity.Property(e => e.FileType).HasMaxLength(10);
-            entity.Property(e => e.FileUrl).HasMaxLength(100);
+            entity.Property(e => e.FileName).HasMaxLength(200);
+            entity.Property(e => e.FileType).HasMaxLength(50);
+            entity.Property(e => e.FileUrl).HasMaxLength(500);
             entity.Property(e => e.SentDate).HasColumnType("datetime");
 
             entity.HasOne(d => d.ChatMessage).WithMany(p => p.ChatFiles)

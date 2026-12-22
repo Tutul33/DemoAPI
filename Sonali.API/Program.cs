@@ -1,6 +1,8 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.OpenApi.Models;
+
 using Sonali.API.DomainService.Base;
 using Sonali.API.Hubs;
 using Sonali.API.Infrastructure.DAL.Base;
@@ -15,256 +17,251 @@ using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ----------------------------
-// Configuration
-// ----------------------------
-var configBuilder = new ConfigurationBuilder()
-    .SetBasePath(Directory.GetCurrentDirectory())
-    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
-    .AddJsonFile($"appsettings.{builder.Environment.EnvironmentName}.json", optional: true)
-    .AddEnvironmentVariables();
+var configuration = builder.Configuration;
 
-IConfiguration _configuration = configBuilder.Build();
+// --------------------------------------------------
+// 1. Read application configuration
+// --------------------------------------------------
 
-StaticInfos.MsSqlConnectionString = _configuration.GetConnectionString("MsSqlConnectionString");
-//StaticInfos.MsSqlConnectionString = builder.Configuration.GetConnectionString("MsSqlConnectionString") ?? Environment.GetEnvironmentVariable("ConnectionStrings__MsSqlConnectionString");
+StaticInfos.MsSqlConnectionString =
+    configuration["MsSqlConnectionString"]
+    ?? throw new InvalidOperationException(
+        "MsSqlConnectionString is not configured.");
 
-ReportFileSettings.BasePath = _configuration.GetValue<string>("ReportFile:BasePath");
+ReportFileSettings.BasePath =
+    configuration["ReportFile:BasePath"]
+    ?? throw new InvalidOperationException(
+        "ReportFile:BasePath is not configured.");
 
-builder.Services.Configure<JwtSettings>(_configuration.GetSection("Jwt"));
-builder.Services.Configure<FileUploadSettings>(_configuration.GetSection("FileUpload"));
-builder.Services.Configure<TempFileCleanupSettings>(_configuration.GetSection("TempFileCleanup"));
+var uploadPath =
+    configuration["FileUpload:BasePath"]
+    ?? throw new InvalidOperationException(
+        "FileUpload:BasePath is not configured.");
 
-// Redis configuration
+var redisConnectionString =
+    configuration["RedisConnectionString"]
+    ?? throw new InvalidOperationException(
+        "Redis connection string is not configured.");
+
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 {
-    var configuration = builder.Configuration.GetValue<string>("Redis:Connection");
-    var connection = ConnectionMultiplexer.Connect(configuration);
+    var redisConfiguration =
+        ConfigurationOptions.Parse(redisConnectionString);
 
-    // Check if Redis is alive
-    try
-    {
-        var db = connection.GetDatabase();
-        var pong = db.Ping(); // sends a ping
-        RedisInfo.IsRedisAlive = true;
-        Console.WriteLine($"Redis is alive. Ping: {pong.TotalMilliseconds} ms");
-    }
-    catch
-    {
-        RedisInfo.IsRedisAlive = false;
-        Console.WriteLine("Redis is NOT running!");
-    }
+    redisConfiguration.AbortOnConnectFail = false;
+    redisConfiguration.ConnectRetry = 5;
+    redisConfiguration.ConnectTimeout = 5000;
+    redisConfiguration.ReconnectRetryPolicy =
+        new ExponentialRetry(5000);
 
-    return connection;
+    return ConnectionMultiplexer.Connect(redisConfiguration);
 });
-// ----------------------------
-// DbContext
-// ----------------------------
+
+builder.Services.AddHostedService<RedisMonitorService>();
+
+var reportPdfPath = Path.Combine(
+    ReportFileSettings.BasePath, "PDF");
+
+// --------------------------------------------------
+// 2. Create required directories
+// --------------------------------------------------
+
+Directory.CreateDirectory(uploadPath);
+Directory.CreateDirectory(ReportFileSettings.BasePath);
+Directory.CreateDirectory(reportPdfPath);
+
+// Create configured temporary report directories
+var tempFolders = configuration
+    .GetSection("TempFileCleanup:Folders")
+    .Get<string[]>() ?? Array.Empty<string>();
+
+foreach (var folder in tempFolders)
+{
+    Directory.CreateDirectory(folder);
+}
+
+// --------------------------------------------------
+// 3. Configure application settings
+// --------------------------------------------------
+
+builder.Services.Configure<JwtSettings>(
+    configuration.GetSection("Jwt"));
+
+builder.Services.Configure<FileUploadSettings>(
+    configuration.GetSection("FileUpload"));
+
+builder.Services.Configure<TempFileCleanupSettings>(
+    configuration.GetSection("TempFileCleanup"));
+
+// --------------------------------------------------
+// 4. Database configuration
+// --------------------------------------------------
+
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    options.UseSqlServer(StaticInfos.MsSqlConnectionString);
+    options.UseSqlServer(
+        StaticInfos.MsSqlConnectionString);
 });
 
-// ----------------------------
-// Dependency Injection
-// ----------------------------
+// --------------------------------------------------
+// 5. Register application services
+// --------------------------------------------------
+
 ServiceRegister.Register(builder);
 ValidatorRegister.Register(builder);
+
 builder.Services.AddScoped<FluentValidationActionFilter>();
 
-// ----------------------------
-// Controllers & JSON
-// ----------------------------
+// --------------------------------------------------
+// 6. Controllers and JSON configuration
+// --------------------------------------------------
+
 builder.Services.AddControllers(options =>
 {
     options.Filters.Add<FluentValidationActionFilter>();
-})
-.AddJsonOptions(opts =>
+
+}).AddJsonOptions(options =>
 {
-    opts.JsonSerializerOptions.Converters.Add(new NullableDecimalConverter());
-    opts.JsonSerializerOptions.Converters.Add(new DateOnlyJsonConverter());
+    options.JsonSerializerOptions.Converters.Add(
+        new NullableDecimalConverter());
+
+    options.JsonSerializerOptions.Converters.Add(
+        new DateOnlyJsonConverter());
 });
 
-// ----------------------------
-// CORS (Environment-based)
-// ----------------------------
-var allowedOrigins = _configuration.GetSection("AllowedOrigin").Get<string[]>() ?? Array.Empty<string>();
+// --------------------------------------------------
+// 7. CORS
+// --------------------------------------------------
+
+var angularOrigins = configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>() ?? Array.Empty<string>();
+
 builder.Services.AddCors(options =>
 {
-    //if (builder.Environment.IsDevelopment())
-    //{
-    //    // Development: allow everything, no credentials
-    //    options.AddPolicy("AllowAll", policy =>
-    //        policy.AllowAnyOrigin()
-    //              .AllowAnyHeader()
-    //              .AllowAnyMethod());
-    //}
-    //else
-    //{
-        // Production: allow only your frontend origin, credentials supported (for SignalR/auth)
-        options.AddPolicy("AllowedIP", policy =>
-            policy.WithOrigins(allowedOrigins)
-                  .AllowAnyHeader()
-                  .AllowAnyMethod()
-                  .AllowCredentials());
-    //}
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(angularOrigins)
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials();
+    });
 });
 
-// ----------------------------
-// Swagger / OpenAPI
-// ----------------------------
+// --------------------------------------------------
+// 8. Swagger
+// --------------------------------------------------
+
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(c =>
-{
-    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
-    {
-        Name = "Authorization",
-        Type = SecuritySchemeType.ApiKey,
-        Scheme = "Bearer",
-        BearerFormat = "JWT",
-        In = ParameterLocation.Header,
-        Description = "Enter 'Bearer' [space] and then your valid token."
-    });
 
-    c.AddSecurityRequirement(new OpenApiSecurityRequirement
-    {
+builder.Services.AddSwaggerGen(options =>
+{
+    options.AddSecurityDefinition("Bearer",
+        new OpenApiSecurityScheme
         {
-            new OpenApiSecurityScheme
+            Name = "Authorization",
+            Type = SecuritySchemeType.ApiKey,
+            Scheme = "Bearer",
+            BearerFormat = "JWT",
+            In = ParameterLocation.Header,
+            Description =
+                "Enter 'Bearer' followed by your JWT token."
+        });
+
+    options.AddSecurityRequirement(
+        new OpenApiSecurityRequirement
+        {
             {
-                Reference = new OpenApiReference
+                new OpenApiSecurityScheme
                 {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
-    });
+                    Reference = new OpenApiReference
+                    {
+                        Type = ReferenceType.SecurityScheme,
+                        Id = "Bearer"
+                    }
+                },
+                Array.Empty<string>()
+            }
+        });
 });
 
-// ----------------------------
-// AutoMapper
-// ----------------------------
+// --------------------------------------------------
+// 9. AutoMapper
+// --------------------------------------------------
+
 builder.Services.AddAutoMapper(cfg =>
 {
     cfg.AddProfile<MappingProfile>();
 });
 
-// ----------------------------
-// Hosted services
-// ----------------------------
-builder.Services.AddHostedService<TempFileCleanupService>();
-builder.Services.AddHostedService<RedisMonitorService>();
+// --------------------------------------------------
+// 10. Background services and SignalR
+// --------------------------------------------------
 
-// ----------------------------
-// SignalR
-// ----------------------------
+builder.Services.AddHostedService<TempFileCleanupService>();
+
 builder.Services.AddSignalR();
 
-// ----------------------------
-// Rate Limiting
-// ----------------------------
-RateLimiting.Register(builder);
-
-// ----------------------------
-// Response Compression
-// ----------------------------
-ResponseCompression.Register(builder);
+// --------------------------------------------------
+// 11. Build application
+// --------------------------------------------------
 
 var app = builder.Build();
 
-// ----------------------------
-// Static file paths setup
-// ----------------------------
-var contentRoot = app.Environment.ContentRootPath;
+// --------------------------------------------------
+// 12. Swagger
+// --------------------------------------------------
 
-// Reports base path
-var reportsBasePath = Path.IsPathRooted(ReportFileSettings.BasePath)
-    ? ReportFileSettings.BasePath
-    : Path.Combine(contentRoot, ReportFileSettings.BasePath);
-
-// PDF Reports
-var pdfReportsPath = Path.Combine(reportsBasePath, "PDF");
-Directory.CreateDirectory(pdfReportsPath);
-
-// RDLC Reports
-var rdlcReportsPath = Path.Combine(reportsBasePath, "RDLC");
-Directory.CreateDirectory(rdlcReportsPath);
-
-// File uploads
-var fileUploadPath = _configuration.GetValue<string>("FileUpload:BasePath");
-fileUploadPath = Path.IsPathRooted(fileUploadPath)
-    ? fileUploadPath
-    : Path.Combine(contentRoot, fileUploadPath);
-Directory.CreateDirectory(fileUploadPath);
-
-// ----------------------------
-// Middleware pipeline
-// ----------------------------
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
-else
-{
-    app.UseDefaultFiles();
-    app.UseStaticFiles();
-}
 
-// Serve extra static file locations
+// --------------------------------------------------
+// 13. Static files outside wwwroot
+// --------------------------------------------------
+
 app.UseStaticFiles(new StaticFileOptions
 {
-    FileProvider = new PhysicalFileProvider(fileUploadPath),
+    FileProvider = new PhysicalFileProvider(uploadPath),
     RequestPath = "/uploads"
 });
+
 app.UseStaticFiles(new StaticFileOptions
 {
-    FileProvider = new PhysicalFileProvider(pdfReportsPath),
+    FileProvider = new PhysicalFileProvider(reportPdfPath),
     RequestPath = "/reports/pdf"
 });
-app.UseStaticFiles(new StaticFileOptions
-{
-    FileProvider = new PhysicalFileProvider(rdlcReportsPath),
-    RequestPath = "/reports/rdlc"
-});
+
+// --------------------------------------------------
+// 14. HTTP pipeline
+// --------------------------------------------------
 
 app.UseRouting();
 
-// Apply CORS before auth
-//if (app.Environment.IsDevelopment())
-//{
-//    app.UseCors("AllowAll");
-//}
-//else
-//{
-    app.UseCors("AllowedIP");
-//}
+app.UseCors();
 
-// Rate limiting must go early in pipeline
-app.UseRateLimiter();
-
-// Custom middlewares
+// Your existing custom JWT middleware
 app.UseMiddleware<ApiResponseMiddleware>();
+
 app.UseMiddleware<JwtMiddleware>();
 
-
 app.UseAuthorization();
+
 app.UseMiddleware<FileValidationMiddleware>();
 
-// Endpoints
-app.MapHub<ChatHub>("/chathub");
-app.MapControllers();
+// --------------------------------------------------
+// 15. Endpoints
+// --------------------------------------------------
 
-// Apply sliding window limiter to LoginController.Login using top-level registration
-app.MapControllerRoute(
-    name: "loginLimiter",
-    pattern: "api/Login/Login")
-   .RequireRateLimiting("loginLimiter");
+app.MapHub<ChatHub>("/chathub");
+
+app.MapControllers();
 
 app.Run();
 
 /// <summary>
-/// Partial class needed for WebApplicationFactory integration tests
+/// Required for WebApplicationFactory integration tests.
 /// </summary>
 public partial class Program { }

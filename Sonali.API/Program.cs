@@ -200,7 +200,7 @@ builder.Services.AddAutoMapper(cfg =>
 
 builder.Services.AddHostedService<TempFileCleanupService>();
 
-builder.Services.AddSignalR();
+//builder.Services.AddSignalR();
 // --------------------------------------------------
 // SignalR + Redis Backplane
 // --------------------------------------------------

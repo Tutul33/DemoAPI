@@ -201,6 +201,20 @@ builder.Services.AddAutoMapper(cfg =>
 builder.Services.AddHostedService<TempFileCleanupService>();
 
 builder.Services.AddSignalR();
+// --------------------------------------------------
+// SignalR + Redis Backplane
+// --------------------------------------------------
+
+builder.Services
+    .AddSignalR()
+    .AddStackExchangeRedis(options =>
+    {
+        options.Configuration =
+            ConfigurationOptions.Parse(redisConnectionString);
+
+        options.Configuration.ChannelPrefix =
+            RedisChannel.Literal("Sonali.SignalR");
+    });
 
 // --------------------------------------------------
 // 11. Build application

@@ -64,10 +64,13 @@ namespace Sonali.API.Controllers
             var messageDto =await _repo.SaveMessageAsync(chatMessage, files);
             
             // Notify receiver via SignalR
-            var connId = ChatHub.GetConnectionId(receiver);
+            var connId = ChatHub.GetUserGroup(receiver);
             if (!string.IsNullOrEmpty(connId))
             {
-                await _hub.Clients.Client(connId).SendAsync("ReceiveFile", sender, messageDto);
+                //await _hub.Clients.Client(connId).SendAsync("ReceiveFile", sender, messageDto);
+                await _hub.Clients
+                     .Group(ChatHub.GetUserGroup(receiver))
+                     .SendAsync("ReceiveFile", sender, messageDto);
             }
 
             return Ok(messageDto); // return URL to sender
@@ -133,16 +136,22 @@ namespace Sonali.API.Controllers
             {
                 await _repo.DeleteMessageAsync(id);
 
-                var sendConnId = ChatHub.GetConnectionId(sender);
+                var sendConnId = ChatHub.GetUserGroup(sender);
                 if (!string.IsNullOrEmpty(sendConnId))
                 {
-                    await _hub.Clients.Client(sendConnId).SendAsync("MessageDeleted",sender, id);
+                    //await _hub.Clients.Client(sendConnId).SendAsync("MessageDeleted",sender, id);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(sender))
+                          .SendAsync("MessageDeleted", sender, id);
                 }
 
-                var recevConnId = ChatHub.GetConnectionId(receiver);
+                var recevConnId = ChatHub.GetUserGroup(receiver);
                 if (!string.IsNullOrEmpty(recevConnId))
                 {
-                    await _hub.Clients.Client(recevConnId).SendAsync("MessageDeleted", sender, id);
+                    //await _hub.Clients.Client(recevConnId).SendAsync("MessageDeleted", sender, id);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(receiver))
+                          .SendAsync("MessageDeleted", sender, id);
                 }
 
                 return Ok(new { success = true, message = "Message deleted successfully." });
@@ -161,16 +170,20 @@ namespace Sonali.API.Controllers
             {                
                 await _repo.DeleteFileAsync(fileId);
                
-                var senderConnId = ChatHub.GetConnectionId(sender);
+                var senderConnId = ChatHub.GetUserGroup(sender);
                 if (!string.IsNullOrEmpty(senderConnId))
                 {
-                    await _hub.Clients.Client(senderConnId).SendAsync("FileDeleted",sender, fileId);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(sender))
+                          .SendAsync("FileDeleted", sender, fileId);
                 }
 
-                var receiverConnId = ChatHub.GetConnectionId(receiver);
+                var receiverConnId = ChatHub.GetUserGroup(receiver);
                 if (!string.IsNullOrEmpty(receiverConnId))
                 {
-                    await _hub.Clients.Client(receiverConnId).SendAsync("FileDeleted", sender, fileId);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(receiver))
+                          .SendAsync("FileDeleted", sender, fileId);
                 }
 
                 return Ok(new { success = true, message = "File deleted successfully." });
@@ -194,19 +207,21 @@ namespace Sonali.API.Controllers
                 var updatedMsg = await _repo.UpdateMessageAsync(msgDto);
 
                 // Notify sender
-                var senderConnId = ChatHub.GetConnectionId(msgDto.Sender);
+                var senderConnId = ChatHub.GetUserGroup(msgDto.Sender);
                 if (!string.IsNullOrEmpty(senderConnId))
                 {
-                    await _hub.Clients.Client(senderConnId)
-                        .SendAsync("MessageUpdated", msgDto.Sender, updatedMsg);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(msgDto.Sender))
+                          .SendAsync("MessageUpdated", msgDto.Sender, updatedMsg);
                 }
 
                 // Notify receiver
-                var receiverConnId = ChatHub.GetConnectionId(msgDto.Receiver);
+                var receiverConnId = ChatHub.GetUserGroup(msgDto.Receiver);
                 if (!string.IsNullOrEmpty(receiverConnId))
                 {
-                    await _hub.Clients.Client(receiverConnId)
-                        .SendAsync("MessageUpdated", msgDto.Sender, updatedMsg);
+                    await _hub.Clients
+                          .Group(ChatHub.GetUserGroup(msgDto.Receiver))
+                          .SendAsync("MessageUpdated", msgDto.Sender, updatedMsg);
                 }
 
                 return Ok(new { success = true, message = "Message updated successfully.", data = updatedMsg });
